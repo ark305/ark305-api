@@ -98,6 +98,10 @@ test('migration keeps one server-stamped row per provider behind RLS (structural
     /security definer set search_path = ''/i, /grant execute on function public\.nearby_providers\([^)]*\) to authenticated/i]) assert.match(sql, invariant);
   assert.doesNotMatch(sql, /grant (insert|update) \([^)]*recorded_at/i);
   assert.doesNotMatch(sql, /grant delete|to anon/i);
+  const offDutySql = fs.readFileSync(new URL('../supabase/migrations/20261114050000_tracking_off_duty_stamp.sql', import.meta.url), 'utf8');
+  assert.match(offDutySql, /create or replace function tracking_private\.stamp_location\(\)/i);
+  assert.match(offDutySql, /not new\.on_duty/i);
+  assert.match(offDutySql, /new\.recorded_at := old\.recorded_at/i);
 });
 
 class TrackingTestModule {}
