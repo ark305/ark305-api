@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { getSupabaseConfig } from '../identity/supabase-config.js';
-import { Coordinates, LocationFix, NearbyRow, StoredLocation, TrackingPort } from './tracking.port.js';
+import { Coordinates, LocationFix, NearbyRow, OffDutyResult, StoredLocation, TrackingPort } from './tracking.port.js';
 
 const COLUMNS = 'provider_id,latitude,longitude,accuracy_m,on_duty,recorded_at';
 const MAX_LISTED = 500;
@@ -50,6 +50,16 @@ export class SupabaseTrackingAdapter extends TrackingPort {
     return mapLocation(rows[0]);
   }
 
+  async setOffDuty(token: string, providerId: string): Promise<OffDutyResult> {
+    const rows = await this.request(token, 'PATCH', 'provider_locations', { select: COLUMNS, provider_id: `eq.${providerId}` }, {
+      on_duty: false,
+    }, 'return=representation');
+    if (!Array.isArray(rows) || rows.length > 1) throw unavailable();
+    if (rows.length === 0) return { providerId, onDuty: false, recordedAt: null };
+    const mapped = mapLocation(rows[0]);
+    return { providerId: mapped.providerId, onDuty: false, recordedAt: mapped.recordedAt };
+  }
+
   async nearby(token: string, origin: Coordinates, radiusKm: number): Promise<NearbyRow[]> {
     const rows = await this.request(token, 'POST', 'rpc/nearby_providers', {}, {
       origin_latitude: origin.latitude, origin_longitude: origin.longitude, radius_km: radiusKm,
@@ -64,7 +74,7 @@ export class SupabaseTrackingAdapter extends TrackingPort {
     return rows.map(mapLocation);
   }
 
-  private async request(token: string, method: 'GET' | 'POST', path: string, search: Record<string, string>, body?: unknown, prefer?: string): Promise<unknown> {
+  private async request(token: string, method: 'GET' | 'POST' | 'PATCH', path: string, search: Record<string, string>, body?: unknown, prefer?: string): Promise<unknown> {
     const config = getSupabaseConfig();
     if (!config) throw unavailable();
     const url = new URL(`/rest/v1/${path}`, config.url);
