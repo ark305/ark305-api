@@ -18,6 +18,11 @@ export class TrackingController {
     return this.tracking.shareLocation(accessToken(request), request.principal!.id, body);
   }
 
+  @Post('off-duty') @HttpCode(200) @Header('Cache-Control', 'no-store')
+  offDuty(@Req() request: AuthenticatedRequest) {
+    return this.tracking.setOffDuty(accessToken(request), request.principal!.id);
+  }
+
   @Get('nearby') @Header('Cache-Control', 'no-store')
   nearby(@Req() request: AuthenticatedRequest, @Query() query: unknown) {
     return this.tracking.nearby(accessToken(request), request.principal!.id, query);

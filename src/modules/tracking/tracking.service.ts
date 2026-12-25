@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { Coordinates, LocationFix, StoredLocation, TrackingPort } from './tracking.port.js';
+import { Coordinates, LocationFix, OffDutyResult, StoredLocation, TrackingPort } from './tracking.port.js';
 
 export const STALE_AFTER_MINUTES = 15;
 export const DEFAULT_RADIUS_KM = 5;
@@ -57,6 +57,12 @@ export class TrackingService {
     const fix = parseLocationFix(body);
     const saved = await this.port.saveLocation(token, providerId, fix);
     if (saved.providerId !== providerId) throw new ServiceUnavailableException('Tracking storage unavailable');
+    return saved;
+  }
+
+  async setOffDuty(token: string, providerId: string): Promise<OffDutyResult> {
+    const saved = await this.port.setOffDuty(token, providerId);
+    if (saved.providerId !== providerId || saved.onDuty !== false) throw new ServiceUnavailableException('Tracking storage unavailable');
     return saved;
   }
 

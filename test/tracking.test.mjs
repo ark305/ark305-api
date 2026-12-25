@@ -19,6 +19,7 @@ function fakePort({ operator = false, nearby = [], locations = [] } = {}) {
     calls,
     async isOperator(token, userId) { calls.push(['isOperator', token, userId]); return operator; },
     async saveLocation(token, providerId, fix) { calls.push(['saveLocation', token, providerId, fix]); return { ...fix, providerId, recordedAt: '2027-01-01T00:00:00Z' }; },
+    async setOffDuty(token, providerId) { calls.push(['setOffDuty', token, providerId]); return { providerId, onDuty: false, recordedAt: '2027-01-01T00:00:00Z' }; },
     async nearby(token, origin, radiusKm) { calls.push(['nearby', token, origin, radiusKm]); return nearby; },
     async listLocations(token) { calls.push(['listLocations', token]); return locations; },
   };
@@ -51,6 +52,10 @@ test('providers can only write their own location', async () => {
   await assert.rejects(service.shareLocation('tok', provider, { latitude: 1, longitude: 1, providerId: other }), status(400));
   const mismatched = new TrackingService({ ...fakePort(), async saveLocation(_t, _p, fix) { return { ...fix, providerId: other, recordedAt: '2027-01-01T00:00:00Z' }; } });
   await assert.rejects(mismatched.shareLocation('tok', provider, { latitude: 1, longitude: 1 }), status(503));
+  const off = await service.setOffDuty('tok', provider);
+  assert.deepEqual(off, { providerId: provider, onDuty: false, recordedAt: '2027-01-01T00:00:00Z' });
+  const badOff = new TrackingService({ ...fakePort(), async setOffDuty() { return { providerId: other, onDuty: false, recordedAt: null }; } });
+  await assert.rejects(badOff.setOffDuty('tok', provider), status(503));
 });
 
 test('nearby drops stale and out-of-radius rows, sorts by distance and hides coordinates from non-operators', async () => {
@@ -93,6 +98,10 @@ test('migration keeps one server-stamped row per provider behind RLS (structural
     /security definer set search_path = ''/i, /grant execute on function public\.nearby_providers\([^)]*\) to authenticated/i]) assert.match(sql, invariant);
   assert.doesNotMatch(sql, /grant (insert|update) \([^)]*recorded_at/i);
   assert.doesNotMatch(sql, /grant delete|to anon/i);
+  const offDutySql = fs.readFileSync(new URL('../supabase/migrations/20261114050000_tracking_off_duty_stamp.sql', import.meta.url), 'utf8');
+  assert.match(offDutySql, /create or replace function tracking_private\.stamp_location\(\)/i);
+  assert.match(offDutySql, /not new\.on_duty/i);
+  assert.match(offDutySql, /new\.recorded_at := old\.recorded_at/i);
 });
 
 class TrackingTestModule {}
@@ -109,10 +118,19 @@ test('tracking routes require identity, write as the caller and gate the full li
     let body = ''; for await (const chunk of req) body += chunk;
     calls.push({ method: req.method, url: req.url, authorization: req.headers.authorization, prefer: req.headers.prefer, body });
     if (req.url.startsWith('/rest/v1/request_administrators?')) return res.end(JSON.stringify(caller === other ? [{ user_id: other }] : []));
+    if (req.url.startsWith('/rest/v1/profiles?')) {
+      return res.end(JSON.stringify([{ kind: req.headers.authorization === 'Bearer member-token' ? 'member' : 'provider' }]));
+    }
     if (req.url.startsWith('/rest/v1/provider_locations?') && req.method === 'POST') {
       if (req.headers.authorization === 'Bearer member-token') { res.statusCode = 403; return res.end('{"code":"42501"}'); }
       const row = JSON.parse(body);
       return res.end(JSON.stringify([{ ...row, recorded_at: '2027-01-01T00:00:00+00:00' }]));
+    }
+    if (req.url.startsWith('/rest/v1/provider_locations?') && req.method === 'PATCH') {
+      if (req.headers.authorization === 'Bearer fresh-provider-token' || req.headers.authorization === 'Bearer member-token') {
+        return res.end(JSON.stringify([]));
+      }
+      return res.end(JSON.stringify([{ provider_id: provider, latitude: 37.77, longitude: -122.42, accuracy_m: null, on_duty: false, recorded_at: '2027-01-01T00:05:00+00:00' }]));
     }
     if (req.url.startsWith('/rest/v1/provider_locations?')) {
       return res.end(JSON.stringify([{ provider_id: provider, latitude: 25.77, longitude: -80.19, accuracy_m: null, on_duty: true, recorded_at: new Date().toISOString() }]));
@@ -134,8 +152,8 @@ test('tracking routes require identity, write as the caller and gate the full li
   const json = token => ({ authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
   const post = (token, body) => fetch(`${base}/location`, { method: 'POST', headers: json(token), body: JSON.stringify(body) });
 
-  for (const path of ['/location', '/nearby?latitude=25&longitude=-80', '/locations']) {
-    assert.equal((await fetch(`${base}${path}`, { method: path === '/location' ? 'POST' : 'GET' })).status, 401, path);
+  for (const path of ['/location', '/off-duty', '/nearby?latitude=25&longitude=-80', '/locations']) {
+    assert.equal((await fetch(`${base}${path}`, { method: path === '/location' || path === '/off-duty' ? 'POST' : 'GET' })).status, 401, path);
   }
   const shared = await post('provider-token', { latitude: 25.77, longitude: -80.19, accuracy: 9 });
   assert.equal(shared.status, 200);
@@ -147,6 +165,14 @@ test('tracking routes require identity, write as the caller and gate the full li
   assert.deepEqual(JSON.parse(write.body), { provider_id: provider, latitude: 25.77, longitude: -80.19, accuracy_m: 9, on_duty: true });
   assert.equal((await post('provider-token', { latitude: 25.77, longitude: -80.19, providerId: other })).status, 400);
   assert.equal((await post('member-token', { latitude: 25.77, longitude: -80.19 })).status, 403);
+
+  const offExisting = await fetch(`${base}/off-duty`, { method: 'POST', headers: json('provider-token') });
+  assert.equal(offExisting.status, 200);
+  assert.deepEqual(await offExisting.json(), { providerId: provider, onDuty: false, recordedAt: '2027-01-01T00:05:00+00:00' });
+  const offFresh = await fetch(`${base}/off-duty`, { method: 'POST', headers: json('fresh-provider-token') });
+  assert.equal(offFresh.status, 200);
+  assert.deepEqual(await offFresh.json(), { providerId: provider, onDuty: false, recordedAt: null });
+  assert.equal((await fetch(`${base}/off-duty`, { method: 'POST', headers: json('member-token') })).status, 403);
 
   const memberNearby = await (await fetch(`${base}/nearby?latitude=25.7617&longitude=-80.1918&radiusKm=2`, { headers: json('provider-token') })).json();
   assert.deepEqual(memberNearby.items, [{ providerId: provider, distanceKm: 0.9, ageSeconds: 12 }]);
