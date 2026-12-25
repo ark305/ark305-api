@@ -55,7 +55,13 @@ export class SupabaseTrackingAdapter extends TrackingPort {
       on_duty: false,
     }, 'return=representation');
     if (!Array.isArray(rows) || rows.length > 1) throw unavailable();
-    if (rows.length === 0) return { providerId, onDuty: false, recordedAt: null };
+    if (rows.length === 0) {
+      const profiles = await this.request(token, 'GET', 'profiles', { select: 'kind', id: `eq.${providerId}`, limit: '2' });
+      if (!Array.isArray(profiles) || profiles.length > 1) throw unavailable();
+      const profile = profiles[0];
+      if (!isRecord(profile) || profile.kind !== 'provider') throw new ForbiddenException('Provider profile required');
+      return { providerId, onDuty: false, recordedAt: null };
+    }
     const mapped = mapLocation(rows[0]);
     return { providerId: mapped.providerId, onDuty: false, recordedAt: mapped.recordedAt };
   }

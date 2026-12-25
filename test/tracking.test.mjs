@@ -118,14 +118,18 @@ test('tracking routes require identity, write as the caller and gate the full li
     let body = ''; for await (const chunk of req) body += chunk;
     calls.push({ method: req.method, url: req.url, authorization: req.headers.authorization, prefer: req.headers.prefer, body });
     if (req.url.startsWith('/rest/v1/request_administrators?')) return res.end(JSON.stringify(caller === other ? [{ user_id: other }] : []));
+    if (req.url.startsWith('/rest/v1/profiles?')) {
+      return res.end(JSON.stringify([{ kind: req.headers.authorization === 'Bearer member-token' ? 'member' : 'provider' }]));
+    }
     if (req.url.startsWith('/rest/v1/provider_locations?') && req.method === 'POST') {
       if (req.headers.authorization === 'Bearer member-token') { res.statusCode = 403; return res.end('{"code":"42501"}'); }
       const row = JSON.parse(body);
       return res.end(JSON.stringify([{ ...row, recorded_at: '2027-01-01T00:00:00+00:00' }]));
     }
     if (req.url.startsWith('/rest/v1/provider_locations?') && req.method === 'PATCH') {
-      if (req.headers.authorization === 'Bearer member-token') { res.statusCode = 403; return res.end('{"code":"42501"}'); }
-      if (req.headers.authorization === 'Bearer fresh-provider-token') return res.end(JSON.stringify([]));
+      if (req.headers.authorization === 'Bearer fresh-provider-token' || req.headers.authorization === 'Bearer member-token') {
+        return res.end(JSON.stringify([]));
+      }
       return res.end(JSON.stringify([{ provider_id: provider, latitude: 37.77, longitude: -122.42, accuracy_m: null, on_duty: false, recorded_at: '2027-01-01T00:05:00+00:00' }]));
     }
     if (req.url.startsWith('/rest/v1/provider_locations?')) {
